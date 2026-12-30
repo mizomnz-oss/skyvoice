@@ -1,7 +1,6 @@
 package com.mizomnz.skyvoice
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
@@ -20,12 +19,9 @@ class TypeAccessibilityService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
+        // settings (event types, feedback, timeouts) come from
+        // res/xml/accessibility_service_config.xml declared in the manifest
         instance = this
-        serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            eventTypes = AccessibilityServiceInfo.EVENT_TYPE_WINDOW_STATE_CHANGED
-            notificationTimeout = 100
-        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

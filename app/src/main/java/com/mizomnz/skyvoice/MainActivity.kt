@@ -332,7 +332,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val SYSTEM_PROMPT = """
+        private val SYSTEM_PROMPT = """
 You are SkyVoice, a voice assistant built into an Android phone.
 The user's message is a transcription of speech and may contain typos; infer the intent.
 You can perform these actions on the phone. Reply ONLY with a single valid JSON object, no markdown, no code fences:
