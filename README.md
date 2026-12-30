@@ -1,34 +1,37 @@
-# SkyVoice 🎙️
+# SkyVoice v2 🎙️
 
-A voice-controlled Android assistant. Speak a command and SkyVoice uses free
-AI (Google Gemini) to understand it and act on your phone:
+A voice-controlled Android assistant that works in the foreground or background, inspired by projects like [Mika](https://github.com/wangzan101/Mika) with a bring-your-own-key multi-provider AI backend.
 
-- **Open apps** — "Open YouTube"
-- **Type messages** — "Type hello everyone" (inserts into the focused text field of any app)
-- **Download files** — "Download https://example.com/file.pdf"
-- **Answer questions** — spoken back with text-to-speech
+## What's New in v2.0
+
+- **Modern Material 3 Chat UI** — conversation bubbles (light & dark mode), live speech transcript bar, status indicator, and 1-tap permission setup banner.
+- **Continuous Talk Mode** — hands-free voice loop: speaks the reply with TTS and automatically starts listening again until you tap Stop or say *"stop listening"*.
+- **Background Mode & Floating Capsule** — foreground service with persistent notification controls (`Talk`, `Loop: ON/OFF`, `Exit`) plus a draggable floating capsule overlay you can tap from any app.
+- **Multi-Provider AI Support** — choose between:
+  - **Google Gemini** (`gemini-2.5-flash` by default)
+  - **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1`, e.g. `meta/llama-3.3-70b-instruct`)
+  - **OpenAI-Compatible / Custom** (OpenAI, Groq, OpenRouter, Ollama, LM Studio, DeepSeek, etc.)
+- **Screen-Aware Phone Actions** (via Android Accessibility Service):
+  - **Read screen context** — ask *"What's on my screen?"* or *"How should I reply?"* from another app (password fields are automatically skipped).
+  - **Open apps** — *"Open YouTube"*
+  - **Type text** — *"Type hello everyone"*
+  - **Tap UI elements** — *"Tap Search"* / *"Click Subscribe"*
+  - **Scroll & Navigate** — *"Scroll down"*, *"Go back"*, *"Go home"*
+  - **Download files** — *"Download https://example.com/file.pdf"*
 
 ## Setup (on the phone)
 
-1. Install the APK.
-2. Get a **free Gemini API key** at <https://aistudio.google.com> → "Get API key".
-3. Open SkyVoice → ⚙ Settings → paste the key → Save.
-4. (For typing into other apps) Android **Settings → Accessibility → SkyVoice → Enable**.
-   Then open the target app, tap its text field, and tell SkyVoice what to type.
-5. Grant microphone permission when asked.
+1. Install `app-debug.apk` (if upgrading from v1, uninstall v1 first if the CI debug key differs).
+2. Open SkyVoice → **⚙ Settings**:
+   - Pick your AI provider (**Gemini**, **NVIDIA**, or **Custom**), paste your API key, and optionally customize the model or base URL.
+3. *(Optional, for screen reading & typing/tapping in other apps)* Enable **SkyVoice** in **Android Settings → Accessibility**.
+4. *(Optional, for the floating capsule)* Grant **Display over other apps** when toggling **Floating Capsule**.
+5. Grant Microphone (and Notification on Android 13+) permission when prompted.
 
 ## Building
 
-The APK is built automatically by GitHub Actions on every push to `main`
-(see `.github/workflows/build.yml`). Download `skyvoice-debug-apk` from the
-workflow run's artifacts page.
+GitHub Actions builds the debug APK automatically on every push to `main` (`.github/workflows/build.yml`). Or build locally:
 
-Or build locally with Android Studio / `./gradlew assembleDebug`.
-
-## Notes
-
-- The debug APK is signed with the debug key — Android will ask you to allow
-  "install unknown apps" for the source you download it from.
-- The API key is stored only on your device (app private storage).
-- Voice recognition uses Android's built-in speech recognizer (works offline
-  for basic recognition; the AI step needs internet).
+```bash
+./gradlew assembleDebug
+```

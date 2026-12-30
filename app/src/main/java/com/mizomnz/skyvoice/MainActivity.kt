@@ -1,350 +1,331 @@
 package com.mizomnz.skyvoice
 
 import android.Manifest
-import android.app.DownloadManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.os.Environment
-import android.os.Handler
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.widget.EditText
+import android.os.IBinder
+import android.provider.Settings
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
 import com.mizomnz.skyvoice.databinding.ActivityMainBinding
 import com.mizomnz.skyvoice.databinding.DialogSettingsBinding
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Locale
-import java.util.concurrent.Executors
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SkyVoiceService.Listener {
 
     private lateinit var binding: ActivityMainBinding
-    private var recognizer: SpeechRecognizer? = null
-    private var tts: TextToSpeech? = null
-    private val io = Executors.newSingleThreadExecutor()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val adapter = ChatAdapter()
+
+    private var service: SkyVoiceService? = null
+    private var bound = false
+    private var ignoreChipEvents = false
 
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startListening() else log(getString(R.string.need_mic))
+            if (granted) {
+                startBackgroundService()
+                service?.startListening()
+            } else {
+                Toast.makeText(this, R.string.need_mic, Toast.LENGTH_SHORT).show()
+            }
         }
+
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private val overlayPermission =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val granted = Settings.canDrawOverlays(this)
+            if (granted) {
+                startBackgroundService()
+                service?.setOverlayCapsuleEnabled(true)
+            } else {
+                ignoreChipEvents = true
+                binding.capsuleChip.isChecked = false
+                ignoreChipEvents = false
+            }
+        }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val local = binder as? SkyVoiceService.LocalBinder ?: return
+            service = local.getService().also { it.addListener(this@MainActivity) }
+            bound = true
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            service = null
+            bound = false
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.getDefault()
+        setupRecycler()
+        setupControls()
+        refreshHeaderAndBanner()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val intent = Intent(this, SkyVoiceService::class.java)
+        bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        refreshHeaderAndBanner()
+    }
+
+    override fun onStop() {
+        if (bound) {
+            service?.removeListener(this)
+            unbindService(connection)
+            bound = false
+        }
+        super.onStop()
+    }
+
+    private fun setupRecycler() {
+        binding.chatRecycler.layoutManager = LinearLayoutManager(this).apply {
+            stackFromEnd = true
+        }
+        binding.chatRecycler.adapter = adapter
+    }
+
+    private fun setupControls() {
+        binding.micButton.setOnClickListener {
+            val granted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                startBackgroundService()
+                service?.toggleListen()
+            } else {
+                micPermission.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
 
-        binding.micButton.setOnClickListener { tryStartListening() }
-        binding.sendButton.setOnClickListener {
-            val text = binding.commandInput.text.toString().trim()
-            if (text.isNotEmpty()) {
-                binding.commandInput.setText("")
-                processCommand(text)
+        binding.sendButton.setOnClickListener { submitTypedCommand() }
+
+        binding.commandInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                submitTypedCommand()
+                true
+            } else {
+                false
             }
         }
+
+        binding.stopButton.setOnClickListener {
+            service?.stopAllAudio()
+        }
+
         binding.settingsButton.setOnClickListener { showSettings() }
+        binding.providerChip.setOnClickListener { showSettings() }
+        binding.clearButton.setOnClickListener { service?.clearChat() }
 
-        log(getString(R.string.welcome))
-    }
+        binding.bannerKeyBtn.setOnClickListener { showSettings() }
+        binding.bannerA11yBtn.setOnClickListener { openAccessibilitySettings() }
 
-    override fun onDestroy() {
-        recognizer?.destroy()
-        recognizer = null
-        tts?.shutdown()
-        io.shutdown()
-        super.onDestroy()
-    }
-
-    // ---------- voice ----------
-
-    private fun tryStartListening() {
-        val granted = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) startListening() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
-    }
-
-    private fun startListening() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            log("Speech recognition is not available on this device.")
-            return
-        }
-        binding.micButton.isEnabled = false
-        log(getString(R.string.listening))
-
-        val rec = SpeechRecognizer.createSpeechRecognizer(this)
-        recognizer = rec
-        rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                if (partial != null) binding.commandInput.setText(partial)
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-
-            override fun onEndOfSpeech() {
-                mainHandler.post { binding.micButton.isEnabled = true }
-            }
-
-            override fun onError(error: Int) {
-                mainHandler.post {
-                    binding.micButton.isEnabled = true
-                    log(getString(R.string.voice_error, error))
+        binding.continuousChip.setOnCheckedChangeListener { _, isChecked ->
+            if (ignoreChipEvents) return@setOnCheckedChangeListener
+            if (isChecked) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    ignoreChipEvents = true
+                    binding.continuousChip.isChecked = false
+                    ignoreChipEvents = false
+                    micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    return@setOnCheckedChangeListener
                 }
-            }
-
-            override fun onResults(results: Bundle?) {
-                val text = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                mainHandler.post {
-                    binding.micButton.isEnabled = true
-                    if (!text.isNullOrBlank()) {
-                        binding.commandInput.setText(text)
-                        processCommand(text)
-                    }
+                startBackgroundService()
+                service?.setContinuousTalkEnabled(true)
+                if (service?.state == AssistantState.IDLE) {
+                    service?.startListening()
                 }
-            }
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.speak_prompt))
-        }
-        rec.startListening(intent)
-    }
-
-    // ---------- command processing ----------
-
-    private fun processCommand(text: String) {
-        log("You: $text")
-        io.execute {
-            val key = prefs().getString("api_key", "").orEmpty()
-            if (key.isBlank()) {
-                postLog(getString(R.string.no_key))
-                return@execute
-            }
-            try {
-                val result = askGemini(key, text)
-                postLog(result)
-            } catch (e: Exception) {
-                postLog(getString(R.string.ai_error, e.message ?: "unknown error"))
+            } else {
+                service?.setContinuousTalkEnabled(false)
             }
         }
-    }
 
-    private fun askGemini(key: String, text: String): String {
-        val url = URL(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-        )
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 30_000
-            readTimeout = 60_000
-            setRequestProperty("x-goog-api-key", key)
-            setRequestProperty("Content-Type", "application/json")
-        }
-
-        val body = JSONObject()
-            .put(
-                "systemInstruction", JSONObject().put(
-                    "parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))
-                )
-            )
-            .put(
-                "contents", JSONArray().put(
-                    JSONObject().put(
-                        "parts", JSONArray().put(JSONObject().put("text", text))
-                    )
-                )
-            )
-            .put(
-                "generationConfig", JSONObject()
-                    .put("temperature", 0.2)
-                    .put("responseMimeType", "application/json")
-            )
-
-        conn.outputStream.use { it.write(body.toString().toByteArray()) }
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        conn.disconnect()
-
-        if (code !in 200..299) {
-            val message = try {
-                JSONObject(response)
-                    .getJSONObject("error").optString("message", response)
-            } catch (e: Exception) {
-                "HTTP $code"
-            }
-            throw RuntimeException(message)
-        }
-
-        val raw = JSONObject(response)
-            .getJSONArray("candidates")
-            .getJSONObject(0)
-            .getJSONObject("content")
-            .getJSONArray("parts")
-            .getJSONObject(0)
-            .getString("text")
-
-        handleAiResult(raw)
-        return raw
-    }
-
-    private fun handleAiResult(raw: String) {
-        val obj = try {
-            JSONObject(raw)
-        } catch (e: Exception) {
-            // model returned free text instead of JSON — just speak it
-            speak(raw)
-            postLog("Bot: $raw")
-            return
-        }
-
-        val reply = obj.optString("reply", "")
-        val action = obj.optString("action", "none")
-
-        if (reply.isNotBlank()) {
-            postLog("Bot: $reply")
-            speak(reply)
-        }
-
-        when (action) {
-            "open_app" -> launchApp(obj.optString("app", ""))
-            "type_text" -> {
-                val text = obj.optString("text", "")
-                val service = TypeAccessibilityService.instance
-                if (text.isNotBlank() && service != null && service.setTextOnFocused(text)) {
-                    postLog(getString(R.string.a11y_typed))
+        binding.capsuleChip.setOnCheckedChangeListener { _, isChecked ->
+            if (ignoreChipEvents) return@setOnCheckedChangeListener
+            if (isChecked) {
+                if (Settings.canDrawOverlays(this)) {
+                    startBackgroundService()
+                    service?.setOverlayCapsuleEnabled(true)
                 } else {
-                    postLog(getString(R.string.a11y_hint))
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    overlayPermission.launch(intent)
                 }
+            } else {
+                service?.setOverlayCapsuleEnabled(false)
             }
-            "download" -> enqueueDownload(obj.optString("url", ""))
-            else -> Unit // "none" or anything else: reply only
         }
     }
 
-    // ---------- actions ----------
-
-    private fun launchApp(name: String) {
-        if (name.isBlank()) return
-        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(query, 0)
-        val match = apps.firstOrNull {
-            it.loadLabel(packageManager).toString().contains(name, ignoreCase = true)
-        }
-        if (match == null) {
-            postLog(getString(R.string.app_not_found, name))
-            return
-        }
-        postLog(getString(R.string.opening_app, match.loadLabel(packageManager)))
-        val launch = packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
-        if (launch != null) startActivity(launch)
+    private fun submitTypedCommand() {
+        val text = binding.commandInput.text.toString().trim()
+        if (text.isEmpty()) return
+        binding.commandInput.setText("")
+        startBackgroundService()
+        service?.sendTextCommand(text)
     }
 
-    private fun enqueueDownload(url: String) {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            postLog(getString(R.string.download_failed, "not a valid http(s) URL"))
-            return
-        }
-        val fileName = url.substringAfterLast('/').substringBefore('?').ifBlank { "download" }
-        val request = DownloadManager.Request(Uri.parse(url)).apply {
-            setMimeType("application/octet-stream")
-            setDescription(fileName)
-            setTitle(fileName)
-            setNotificationVisibility(
-                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-            )
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-        }
-        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        dm.enqueue(request)
-        postLog(getString(R.string.download_started))
+    private fun startBackgroundService() {
+        val intent = Intent(this, SkyVoiceService::class.java)
+        ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "skyvoice")
-    }
+    // ---------- SkyVoiceService.Listener ----------
 
-    // ---------- ui helpers ----------
+    override fun onStateChanged(state: AssistantState, partialText: String) {
+        val (label, dotColor, micText) = when (state) {
+            AssistantState.IDLE -> Triple("Ready", R.color.sv_accent, "🎤")
+            AssistantState.LISTENING -> Triple("Listening…", R.color.sv_danger, "⏹")
+            AssistantState.THINKING -> Triple("Thinking…", R.color.sv_warning, "…")
+            AssistantState.SPEAKING -> Triple("Speaking…", R.color.sv_primary, "⏹")
+        }
 
-    private fun log(message: String) {
-        binding.logText.append(message + "\n\n")
-        binding.logScroll.post {
-            binding.logScroll.fullScroll(android.view.View.FOCUS_DOWN)
+        binding.statusLabel.text = label
+        (binding.statusDot.background as? GradientDrawable)?.setColor(
+            ContextCompat.getColor(this, dotColor)
+        )
+        binding.micButton.text = micText
+        binding.micButton.isEnabled = state != AssistantState.THINKING
+        binding.stopButton.visibility =
+            if (state == AssistantState.IDLE) View.GONE else View.VISIBLE
+
+        if (partialText.isNotBlank() && state == AssistantState.LISTENING) {
+            binding.partialTranscript.visibility = View.VISIBLE
+            binding.partialTranscript.text = "\"$partialText\""
+        } else {
+            binding.partialTranscript.visibility = View.GONE
         }
     }
 
-    private fun postLog(message: String) {
-        mainHandler.post { log(message) }
+    override fun onMessagesChanged(messages: List<ChatMessage>) {
+        adapter.submitList(messages) {
+            if (messages.isNotEmpty()) {
+                binding.chatRecycler.scrollToPosition(messages.size - 1)
+            }
+        }
     }
 
-    private fun prefs() =
-        getSharedPreferences("skyvoice_prefs", Context.MODE_PRIVATE)
+    override fun onSettingsChanged(continuousTalk: Boolean, overlayEnabled: Boolean) {
+        ignoreChipEvents = true
+        binding.continuousChip.isChecked = continuousTalk
+        binding.capsuleChip.isChecked = overlayEnabled && Settings.canDrawOverlays(this)
+        ignoreChipEvents = false
+    }
+
+    // ---------- Settings & Permissions ----------
+
+    private fun refreshHeaderAndBanner() {
+        val prefs = getSharedPreferences("skyvoice_prefs", Context.MODE_PRIVATE)
+        val settings = AiSettings.load(prefs)
+        binding.providerChip.text = "${settings.provider.displayName} • ${settings.model}"
+
+        val needsKey = settings.provider != AiProvider.CUSTOM && settings.apiKey.isBlank()
+        val needsA11y = TypeAccessibilityService.instance == null
+
+        binding.bannerKeyBtn.visibility = if (needsKey) View.VISIBLE else View.GONE
+        binding.bannerA11yBtn.visibility = if (needsA11y) View.VISIBLE else View.GONE
+        binding.setupBanner.visibility =
+            if (needsKey || needsA11y) View.VISIBLE else View.GONE
+    }
 
     private fun showSettings() {
+        val prefs = getSharedPreferences("skyvoice_prefs", Context.MODE_PRIVATE)
         val dialogBinding = DialogSettingsBinding.inflate(layoutInflater)
-        dialogBinding.apiKeyInput.setText(prefs().getString("api_key", ""))
+
+        var selectedProvider = AiSettings.load(prefs).provider
+
+        fun populateFields(provider: AiProvider) {
+            val savedKey = prefs.getString("api_key_${provider.id}", "").orEmpty().ifBlank {
+                if (provider == AiProvider.GEMINI) prefs.getString("api_key", "").orEmpty() else ""
+            }
+            val savedModel = prefs.getString("model_${provider.id}", "").orEmpty()
+                .ifBlank { provider.defaultModel }
+            val savedUrl = prefs.getString("base_url_${provider.id}", "").orEmpty()
+                .ifBlank { provider.defaultBaseUrl }
+
+            dialogBinding.apiKeyInput.setText(savedKey)
+            dialogBinding.modelInput.setText(savedModel)
+            dialogBinding.baseUrlInput.setText(savedUrl)
+        }
+
+        when (selectedProvider) {
+            AiProvider.GEMINI -> dialogBinding.radioGemini.isChecked = true
+            AiProvider.NVIDIA -> dialogBinding.radioNvidia.isChecked = true
+            AiProvider.CUSTOM -> dialogBinding.radioCustom.isChecked = true
+        }
+        populateFields(selectedProvider)
+
+        dialogBinding.providerGroup.setOnCheckedChangeListener { _, checkedId ->
+            selectedProvider = when (checkedId) {
+                R.id.radioNvidia -> AiProvider.NVIDIA
+                R.id.radioCustom -> AiProvider.CUSTOM
+                else -> AiProvider.GEMINI
+            }
+            populateFields(selectedProvider)
+        }
+
+        dialogBinding.openA11yBtn.setOnClickListener { openAccessibilitySettings() }
+        dialogBinding.openOverlayBtn.setOnClickListener {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermission.launch(intent)
+        }
+
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
             .setView(dialogBinding.root)
             .setPositiveButton(R.string.save) { _, _ ->
-                prefs().edit()
-                    .putString("api_key", dialogBinding.apiKeyInput.text.toString().trim())
-                    .apply()
-                Toast.makeText(this, R.string.key_saved, Toast.LENGTH_SHORT).show()
+                val newSettings = AiSettings(
+                    provider = selectedProvider,
+                    apiKey = dialogBinding.apiKeyInput.text.toString().trim(),
+                    model = dialogBinding.modelInput.text.toString().trim()
+                        .ifBlank { selectedProvider.defaultModel },
+                    baseUrl = dialogBinding.baseUrlInput.text.toString().trim()
+                        .ifBlank { selectedProvider.defaultBaseUrl }
+                )
+                AiSettings.save(prefs, newSettings)
+                refreshHeaderAndBanner()
+                Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
-    companion object {
-        private val SYSTEM_PROMPT = """
-You are SkyVoice, a voice assistant built into an Android phone.
-The user's message is a transcription of speech and may contain typos; infer the intent.
-You can perform these actions on the phone. Reply ONLY with a single valid JSON object, no markdown, no code fences:
-{"reply": "<short spoken response to the user>", "action": "<none|open_app|type_text|download>", "app": "<app name or empty>", "text": "<text to type or empty>", "url": "<url to download or empty>"}
-
-Rules:
-- "open_app": user wants to open/launch/start an app. Put the app's real name in "app".
-- "type_text": user wants to write/send/type a message somewhere. Put the exact message in "text". The phone will insert it into whatever text field is currently focused, so tell the user in "reply" to keep the target app's chat/field open and focused.
-- "download": user wants to download a file or a link. Put the full http(s) URL in "url". If the user names a file but gives no URL, ask for the link in "reply" and use action "none".
-- "none": questions, chat, anything else. Just answer in "reply".
-- Keep "reply" short and natural — it is spoken aloud by text-to-speech.
-- Match the language the user speaks in.
-""".trimIndent()
+    private fun openAccessibilitySettings() {
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
 }

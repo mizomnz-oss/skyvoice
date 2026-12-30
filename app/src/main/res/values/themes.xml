@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.SkyVoice" parent="Theme.Material3.DayNight" />
+    <style name="Theme.SkyVoice" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/sv_primary</item>
+        <item name="colorOnPrimary">@color/sv_on_primary</item>
+        <item name="colorPrimaryContainer">@color/sv_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/sv_on_primary_container</item>
+        <item name="android:colorBackground">@color/sv_bg</item>
+        <item name="android:statusBarColor">@color/sv_bg</item>
+        <item name="android:navigationBarColor">@color/sv_surface</item>
+    </style>
 </resources>
