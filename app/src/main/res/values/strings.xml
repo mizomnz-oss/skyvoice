@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SkyVoice</string>
+    <string name="speak_prompt">Listening… speak your command</string>
+    <string name="type_command">Type a command…</string>
+    <string name="send">Send</string>
+    <string name="welcome">Welcome to SkyVoice! 🎙️\n\nTap the mic and speak, or type a command like:\n• "Open YouTube"\n• "Type hello to my friend" (with a chat field focused)\n• "Download https://example.com/file.pdf"\n\nSetup: set your free Gemini API key in ⚙ Settings, and enable SkyVoice in Android\'s Accessibility settings to allow typing into other apps.</string>
+    <string name="need_mic">Microphone permission is needed for voice commands.</string>
+    <string name="no_key">No API key yet. Tap ⚙ and paste your free Gemini API key (get one at aistudio.google.com).</string>
+    <string name="listening">Listening…</string>
+    <string name="voice_error">Voice recognition error (%1$d). Try again or type instead.</string>
+    <string name="a11y_hint">Could not type: open the app and tap its text field first, and make sure SkyVoice is enabled in Settings → Accessibility.</string>
+    <string name="a11y_typed">Typed into the focused field ✔</string>
+    <string name="app_not_found">Couldn\'t find an app called "%1$s".</string>
+    <string name="opening_app">Opening %1$s…</string>
+    <string name="download_started">Download started ✔ (check Notifications / Downloads)</string>
+    <string name="download_failed">Download failed: %1$s</string>
+    <string name="ai_error">AI error: %1$s</string>
+    <string name="settings_title">Settings</string>
+    <string name="api_key_hint">Gemini API key (free at aistudio.google.com)</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="key_saved">API key saved ✔</string>
+    <string name="a11y_desc">Lets SkyVoice type text into the app you are using, when you ask it to send or type a message.</string>
+</resources>
